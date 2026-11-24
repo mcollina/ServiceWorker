@@ -114,6 +114,7 @@ spec: fetch; urlPrefix: https://fetch.spec.whatwg.org/
     type: dfn
         text: response; for: Response; url: concept-response-response
         text: request; for: Request; url: concept-request-request
+        text: signal; for: Request; url: request-signal
         text: HTTP fetch; for: /; url: concept-http-fetch
 
 spec: rfc8288; urlPrefix: https://tools.ietf.org/html/rfc8288
@@ -2098,47 +2099,61 @@ spec: storage; urlPrefix: https://storage.spec.whatwg.org/
 
       The <dfn method for="Cache"><code>addAll(|requests|)</code></dfn> method steps are:
 
-        1. Let |responsePromises| be an empty [=list=].
         1. Let |requestList| be an empty [=list=].
         1. For each |request| whose type is {{Request}} in |requests|:
             1. Let |r| be |request|'s [=Request/request=].
             1. If |r|'s [=request/url=]'s [=url/scheme=] is not one of "`http`" and "`https`", or |r|'s [=request/method=] is not \``GET`\`, return [=a promise rejected with=] a `TypeError`.
-        1. Let |fetchControllers| be a [=/list=] of [=fetch controllers=].
         1. For each |request| in |requests|:
-            1. Let |r| be the associated [=Request/request=] of the result of invoking the initial value of {{Request}} as constructor with |request| as its argument. If this <a>throws</a> an exception, return [=a promise rejected with=] that exception.
-            1. If |r|'s [=request/url=]'s [=url/scheme=] is not one of "<code>http</code>" and "<code>https</code>", then:
-                1. [=list/For each=] |fetchController| of |fetchControllers|, [=fetch controller/abort=] |fetchController|.
-                1. Return [=a promise rejected with=] a `TypeError`.
-            1. If |r|'s [=request/client=]'s [=environment settings object/global object=] is a {{ServiceWorkerGlobalScope}} object, set |request|'s [=service-workers mode=] to "`none`".
-            1. Add |r| to |requestList|.
+            1. Let |requestObject| be the result of invoking the initial value of {{Request}} as constructor with |request| as its argument. If this [=throws=] an exception, return [=a promise rejected with=] that exception.
+            1. Let |r| be |requestObject|'s [=Request/request=].
+            1. If |r|'s [=request/url=]'s [=url/scheme=] is not one of "`http`" and "`https`", return [=a promise rejected with=] a `TypeError`.
+            1. If |r|'s [=request/client=]'s [=environment settings object/global object=] is a {{ServiceWorkerGlobalScope}} object, set |r|'s [=service-workers mode=] to "`none`".
+            1. [=list/Append=] |requestObject| to |requestList|.
+        1. Let |responsePromises| be an empty [=list=].
+        1. Let |fetchControllers| be an empty [=ordered set=].
+        1. [=list/For each=] |requestObject| of |requestList|:
+            1. Let |r| be |requestObject|'s [=Request/request=].
+            1. Let |signal| be |requestObject|'s [=Request/signal=].
             1. Let |responsePromise| be [=a new promise=].
-            1. Run the following substeps [=in parallel=]:
-                * [=list/Append=] the result of [=/fetching=] |r|.
-                * To [=fetch/processResponse=] for |response|, run these substeps:
-                    1. If |response|'s [=response/type=] is "<code>error</code>", or |response|'s [=response/status=] is not an [=ok status=] or is `206`, reject |responsePromise| with a `TypeError`.
-                    1. Else if |response|'s [=response/header list=] contains a [=header=] [=header/named=] \``Vary`\`, then:
+            1. [=list/Append=] |responsePromise| to |responsePromises|.
+            1. If |signal| is [=AbortSignal/aborted=], reject |responsePromise| with |signal|'s [=AbortSignal/abort reason=] and [=iteration/continue=].
+            1. Let |fetchController| be the result of [=/fetching=] |r|, with:
+                * [=fetch/processResponse=] set to these steps given |response|:
+                    1. If |response|'s [=response/aborted flag=] is set, reject |responsePromise| with an "{{AbortError}}" {{DOMException}} and abort these steps.
+                    1. If |response| is a [=network error=], or |response|'s [=response/status=] is not an [=ok status=] or is `206`, reject |responsePromise| with a `TypeError` and abort these steps.
+                    1. If |response|'s [=response/header list=] contains a [=header=] [=header/named=] \``Vary`\`, then:
                         1. Let |fieldValues| be the [=list=] containing the elements corresponding to the [=http/field-values=] of the [=Vary=] header.
                         1. [=list/For each=] |fieldValue| of |fieldValues|:
-                            1. If |fieldValue| matches "`*`", then:
-                                1. Reject |responsePromise| with a `TypeError`.
-                                1. [=list/For each=] |fetchController| of |fetchControllers|, [=fetch controller/abort=] |fetchController|.
-                                1. Abort these steps.
+                            1. If |fieldValue| matches "`*`", reject |responsePromise| with a `TypeError` and abort these steps.
 
-                * To [=fetch/processResponseEndOfBody=] for |response|, run these substeps:
+                * [=fetch/processResponseConsumeBody=] set to these steps given |response| and |bodyBytes|:
+                    1. If |fetchController| is not in |fetchControllers|, abort these steps.
                     1. If |response|'s [=response/aborted flag=] is set, reject |responsePromise| with an "{{AbortError}}" {{DOMException}} and abort these steps.
+                    1. If |bodyBytes| is failure, reject |responsePromise| with a "{{NetworkError}}" {{DOMException}} and abort these steps.
+                    1. If |bodyBytes| is not null, set |response|'s [=response/body=] to |bodyBytes| [=byte sequence/as a body=].
+                    1. [=set/Remove=] |fetchController| from |fetchControllers|.
                     1. Resolve |responsePromise| with |response|.
 
-                    Note: The cache commit is allowed when the response's body is fully received.
-
-            1. Add |responsePromise| to |responsePromises|.
+            1. [=set/Append=] |fetchController| to |fetchControllers|.
+            1. [=AbortSignal/Add=] the following abort steps to |signal|:
+                1. If |fetchController| is not in |fetchControllers|, abort these steps.
+                1. Reject |responsePromise| with |signal|'s [=AbortSignal/abort reason=].
+                1. [=fetch controller/Abort=] |fetchController| with |signal|'s [=AbortSignal/abort reason=].
         1. Let |p| be the result of [=getting a promise to wait for all=] of |responsePromises|.
-        1. Return the result of [=promise/reacting=] to |p| with a fulfillment handler that, when called with argument |responses|, performs the following substeps:
+        1. Let |onRejection| be the following steps given |reason|:
+            1. [=set/For each=] |fetchController| of |fetchControllers| whose [=fetch controller/state=] is "`ongoing`", [=fetch controller/abort=] |fetchController|.
+            1. [=set/Remove=] all the [=list/items=] from |fetchControllers|.
+            1. Return [=a promise rejected with=] |reason|.
+
+            Note: Aborting a [=fetch controller=] here does not abort the {{Request/signal}} of any {{Request}} passed to {{Cache/addAll(requests)}}.
+
+        1. Let |onFulfillment| be the following steps given |responses|:
             1. Let |operations| be an empty [=list=].
             1. Let |index| be zero.
             1. For each |response| in |responses|:
                 1. Let |operation| be a [=cache batch operation=].
                 1. Set |operation|'s [=cache batch operation/type=] to "`put`".
-                1. Set |operation|'s [=cache batch operation/request=] to |requestList|[|index|].
+                1. Set |operation|'s [=cache batch operation/request=] to |requestList|[|index|]'s [=Request/request=].
                 1. Set |operation|'s [=cache batch operation/response=] to |response|.
                 1. [=list/Append=] |operation| to |operations|.
                 1. Increment |index| by one.
@@ -2151,6 +2166,7 @@ spec: storage; urlPrefix: https://storage.spec.whatwg.org/
                     1. If |errorData| is null, resolve |cacheJobPromise| with undefined.
                     1. Else, reject |cacheJobPromise| with a [=exception/create|new=] [=exception=] with |errorData|, in |realm|.
             1. Return |cacheJobPromise|.
+        1. Return the result of [=promise/reacting=] to |p| with |onFulfillment| as the fulfillment handler and |onRejection| as the rejection handler.
     </section>
 
     <section algorithm="cache-put">
